@@ -20,8 +20,11 @@ import { exchangeShopifyToken } from "../_shared/shopify_auth.ts";
 import { processShopifyOrder } from "../_shared/pipeline.ts";
 
 export const SHOPIFY_API_VERSION = "2024-10";
+/** Stop starting new pages after this long, so a run always finishes inside the function's time limit. */
+export const SYNC_TIME_BUDGET_MS = 60_000;
 
-export function createHandler(deps: Deps) {
+export function createHandler(deps: Deps, options: { timeBudgetMs?: number } = {}) {
+  const budgetMs = options.timeBudgetMs ?? SYNC_TIME_BUDGET_MS;
   return wrapHandler("shopify-sync", async (req) => {
     const caller = await requireSyncCaller(req, deps);
     const body = await readJsonObject(req);
@@ -70,6 +73,9 @@ export function createHandler(deps: Deps) {
     let nextUrl: string | null =
       `https://${shopDomain}/admin/api/${SHOPIFY_API_VERSION}/orders.json?status=any&limit=250&order=updated_at%20asc&updated_at_min=${encodeURIComponent(since)}`;
     let pages = 0;
+    // Time limit: stop between pages before the platform cuts the function off. The run is then recorded as
+    // partial, and the saved checkpoint lets the next run continue from the same place.
+    const deadline = Date.now() + budgetMs;
     // The checkpoint only moves through the unbroken prefix of saved orders: a failed order is
     // re-read next run (it is also kept as a failed raw payload for re-processing).
     let checkpoint: string | null = null;
@@ -77,7 +83,7 @@ export function createHandler(deps: Deps) {
     const source = mode === "backfill" ? "backfill" : "sync";
 
     try {
-      while (nextUrl && pages < maxPages) {
+      while (nextUrl && pages < maxPages && Date.now() < deadline) {
         pages++;
         const res = await fetchWithRetry(deps.fetch, nextUrl, {
           headers: { "X-Shopify-Access-Token": token, Accept: "application/json" },
@@ -131,8 +137,13 @@ export function createHandler(deps: Deps) {
     const cursorAdvanced = checkpoint ? await saveCursor(admin, integ, "orders", checkpoint) : false;
 
     const ok = counts.processed - counts.failed;
-    const status = counts.failed === 0 ? "success" : ok > 0 ? "partial" : "failed";
-    await finishSyncRun(admin, runId, status, counts, counts.failed ? `${counts.failed} order(s) failed to persist` : "");
+    const timedOut = Boolean(nextUrl) && Date.now() >= deadline;
+    let status: "success" | "partial" | "failed" = counts.failed === 0 ? "success" : ok > 0 ? "partial" : "failed";
+    if (timedOut && status === "success") status = "partial";
+    const note = timedOut
+      ? "Time limit reached; the next run continues from the saved checkpoint."
+      : counts.failed ? `${counts.failed} order(s) failed to persist` : "";
+    await finishSyncRun(admin, runId, status, counts, note);
     await setIntegrationStatus(
       admin,
       integ.id,
@@ -145,7 +156,7 @@ export function createHandler(deps: Deps) {
     }
 
     return successResponse({
-      message: `Shopify sync ${status}: ${counts.created} created, ${counts.updated} updated, ${counts.failed} failed.`,
+      message: `Shopify sync ${status}: ${counts.created} created, ${counts.updated} updated, ${counts.failed} failed.${timedOut ? " Time limit reached; run again to continue." : ""}`,
       status,
       sync_run_id: runId,
       records_processed: counts.processed,

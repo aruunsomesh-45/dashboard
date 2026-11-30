@@ -4,6 +4,7 @@ import { assert, assertEquals } from "jsr:@std/assert@1";
 import { call, json, type Tenant, World } from "../helpers/world.ts";
 import { shopifyOrder } from "../helpers/payloads.ts";
 import { createHandler as shopifySync } from "../../supabase/functions/shopify-sync/handler.ts";
+import { createHandler } from "../../supabase/functions/shopify-sync/handler.ts";
 import { createHandler as testConn } from "../../supabase/functions/test-connection/handler.ts";
 
 const opts = { sanitizeResources: false, sanitizeOps: false };
@@ -90,6 +91,21 @@ Deno.test({ ...opts, name: "Shopify automatic token renewal", fn: async (t) => {
     assertEquals(r.status, 200, JSON.stringify(r.body));
     assertEquals(r.body.data.connection_status, "connected");
     assertEquals(w.http.calls.at(-1)!.headers.get("X-Shopify-Access-Token"), "shpat_test_3");
+  });
+
+  await t.step("time limit: the sync stops after the budget, records the run as partial and keeps the checkpoint", async () => {
+    w.http.routes = [];
+    w.http.on(TOKEN_URL, () => json({ access_token: "shpat_budget", expires_in: 86399 }));
+    w.http.on(/orders\.json/, () => json(
+      { orders: [shopifyOrder(900)] },
+      200,
+      { Link: '<https://test-store.myshopify.com/admin/api/2024-10/orders.json?page_info=NEXT>; rel="next"' },
+    ));
+    const r = await call(createHandler(w.deps(), { timeBudgetMs: 0 }), "shopify-sync", { token: A.token, body: body(A) });
+    assertEquals(r.status, 200, JSON.stringify(r.body));
+    assertEquals(r.body.data.status, "partial");
+    assertEquals(r.body.data.pages_fetched, 0, "no page is started once the budget is spent");
+    assert(String(r.body.data.message).includes("Time limit reached"), r.body.data.message);
   });
 
   await w.close();
