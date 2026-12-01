@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useCallback } from "react";
+import { DateRangePicker, DateRangeValue, createPresetRange } from "@/components/ui/DateRangePicker";
 import { DashboardShell } from "@/components/layout/DashboardShell";
 import { ModuleGuard } from "@/components/auth/ModuleGuard";
 import { useAuth } from "@/context/AuthContext";
@@ -140,7 +141,8 @@ function statusBadge(status: string) {
 
 export default function ShopifyDashboard() {
   const { currentWorkspace, currentBrand } = useAuth();
-  const [days, setDays] = useState<number>(30);
+  const [dateRange, setDateRange] = useState<DateRangeValue>(() => createPresetRange("last_30"));
+  const days = dateRange.days;
   const [loading, setLoading] = useState<boolean>(true);
   const [syncing, setSyncing] = useState<boolean>(false);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
@@ -261,19 +263,7 @@ export default function ShopifyDashboard() {
             )}
 
             {/* Time Window Selector */}
-            <div className="relative">
-              <select
-                value={days}
-                onChange={(e) => setDays(Number(e.target.value))}
-                className="appearance-none pl-3 pr-8 py-1.5 text-xs font-semibold bg-white border border-ivory-300 rounded-lg text-charcoal-700 focus:outline-none focus:ring-1 focus:ring-terracotta-500"
-              >
-                <option value={7}>Last 7 Days</option>
-                <option value={30}>Last 30 Days</option>
-                <option value={90}>Last 90 Days</option>
-                <option value={180}>Last 180 Days (All)</option>
-              </select>
-              <ChevronDown className="absolute right-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-charcoal-400 pointer-events-none" />
-            </div>
+            <DateRangePicker value={dateRange} onChange={setDateRange} />
 
             {/* Trigger Sync Button */}
             <button

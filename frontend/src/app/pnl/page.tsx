@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import { DateRangePicker, DateRangeValue, createPresetRange } from "@/components/ui/DateRangePicker";
 import { DashboardShell } from "@/components/layout/DashboardShell";
 import { useAuth } from "@/context/AuthContext";
 import { apiFetch } from "@/lib/api";
@@ -52,7 +53,8 @@ const minus = (minor: number | null | undefined) => (minor == null ? "—" : min
 
 export default function PnLPage() {
   const { currentWorkspace, currentBrand } = useAuth();
-  const [days, setDays] = useState<number>(30);
+  const [dateRange, setDateRange] = useState<DateRangeValue>(() => createPresetRange("last_30"));
+  const days = dateRange.days;
   const [loading, setLoading] = useState<boolean>(false);
   const [data, setData] = useState<PnLResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -123,18 +125,7 @@ export default function PnLPage() {
           </div>
 
           <div className="flex items-center space-x-3">
-            <div className="relative">
-              <select
-                value={days}
-                onChange={(e) => setDays(Number(e.target.value))}
-                className="appearance-none pl-3 pr-8 py-1.5 text-xs font-semibold bg-white border border-ivory-300 rounded-lg text-charcoal-700 focus:outline-none focus:ring-1 focus:ring-terracotta-500 shadow-sm"
-              >
-                <option value={7}>Last 7 Days</option>
-                <option value={30}>Last 30 Days</option>
-                <option value={90}>Last 90 Days</option>
-              </select>
-              <ChevronDown className="absolute right-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-charcoal-400 pointer-events-none" />
-            </div>
+            <DateRangePicker value={dateRange} onChange={setDateRange} />
             <span className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-md bg-emerald-50 text-emerald-700 text-xs font-medium border border-emerald-200 shadow-sm">
               <span className="w-2 h-2 rounded-full bg-emerald-500" />
               <span>{loading ? "Loading…" : "From synced data"}</span>
