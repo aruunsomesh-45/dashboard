@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useCallback } from "react";
-import { DateRangePicker, DateRangeValue, createPresetRange } from "@/components/ui/DateRangePicker";
+import { DateRangePicker, DateRangeValue, createPresetRange, rangeQueryParams } from "@/components/ui/DateRangePicker";
 import { DashboardShell } from "@/components/layout/DashboardShell";
 import { ModuleGuard } from "@/components/auth/ModuleGuard";
 import { useAuth } from "@/context/AuthContext";
@@ -163,7 +163,7 @@ export default function ShopifyDashboard() {
       }
       const [statsRes, integRes] = await Promise.all([
         apiFetch<ShopifyStatsResponse>(
-          `/api/w/${currentWorkspace.slug}/b/${currentBrand.id}/shopify/stats/?days=${days}`
+          `/api/w/${currentWorkspace.slug}/b/${currentBrand.id}/shopify/stats/?${rangeQueryParams(dateRange)}`
         ),
         apiFetch<IntegrationStatus[]>(
           `/api/w/${currentWorkspace.slug}/b/${currentBrand.id}/integrations/`
@@ -177,7 +177,7 @@ export default function ShopifyDashboard() {
     } finally {
       setLoading(false);
     }
-  }, [currentWorkspace, currentBrand, days]);
+  }, [currentWorkspace, currentBrand, dateRange]);
 
   useEffect(() => {
     loadDashboardData();

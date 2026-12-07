@@ -110,6 +110,26 @@ Deno.test({ ...opts, name: "Calculation rules", fn: async (t) => {
     assertEquals(s.body.metrics.net_sales_minor, 30000, "the current window is unchanged");
   });
 
+  await t.step("date-range window: fact_date (a bare calendar date, IST) is matched in IST, not a UTC slice of the instant", async () => {
+    // `analytics_factadsdaily.fact_date` has no time zone of its own: Meta reports it in the ad account's
+    // local day (IST). The window's `since`/`until` instants here are exactly IST midnight boundaries for
+    // 2026-01-10 — if the route naively sliced their UTC ISO string for "the date", `since` would read back
+    // as 2026-01-09 (UTC is 5:30 behind IST) and wrongly pull in the day before.
+    await order("TZ1", 12000, 0, 0, 0, "paid", "fulfilled", "2026-01-10T10:00:00.000Z");
+    await w.db.query(
+      `insert into analytics_factadsdaily (workspace_id, brand_id, fact_date, spend_minor, impressions, clicks, attributed_conversions, attributed_revenue_minor)
+       values ($1,$2,'2026-01-09',4000,0,0,0,0), ($1,$2,'2026-01-10',6000,0,0,0,0)`,
+      [B.workspace_id, B.brand_id]);
+    await w.db.query(
+      `insert into commerce_customer (workspace_id, brand_id, provider, provider_id, email, source_created_at)
+       values ($1,$2,'shopify','tz_cust','tz@example.test','2026-01-10T09:00:00.000Z')`,
+      [B.workspace_id, B.brand_id]);
+    const since = "2026-01-09T18:30:00.000Z", until = "2026-01-10T18:29:59.999Z"; // IST 2026-01-10T00:00 .. 23:59:59.999
+    const ov = await hit(api, `${bb}/metrics/?from=${since}&to=${until}`, { cookies: bc });
+    assertEquals(ov.body.metrics.blended_roas.value, 2, "12000 net / 6000 spend (the 2026-01-09 row must be excluded)");
+    assertEquals(ov.body.metrics.blended_cac.value, 6000, "6000 spend / 1 new customer (same fact_date fix)");
+  });
+
   await t.step("large amounts keep exact paise (no floating-point drift)", async () => {
     await order("L1", 123456789012, 0, 0, 0, "paid", "fulfilled", ago(1));
     const s = await hit(api, `${bb}/shopify/stats/?days=30`, { cookies: bc });

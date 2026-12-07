@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
-import { DateRangePicker, DateRangeValue, createPresetRange } from "@/components/ui/DateRangePicker";
+import { DateRangePicker, DateRangeValue, createPresetRange, rangeQueryParams } from "@/components/ui/DateRangePicker";
 import { DashboardShell } from "@/components/layout/DashboardShell";
 import { useAuth } from "@/context/AuthContext";
 import { apiFetch } from "@/lib/api";
@@ -66,9 +66,10 @@ export default function OverviewPage() {
       setError(null);
       try {
         // Every figure below comes from a backend endpoint computed from stored data; unavailable inputs are null.
+        const q = rangeQueryParams(dateRange);
         const [shop, kpi, pay] = await Promise.all([
-          apiFetch<any>(`${base}/shopify/stats/?days=${days}`),
-          apiFetch<any>(`${base}/metrics/?days=${days}`),
+          apiFetch<any>(`${base}/shopify/stats/?${q}`),
+          apiFetch<any>(`${base}/metrics/?${q}`),
           apiFetch<any>(`${base}/payments/stats/`),
         ]);
         const m = kpi?.metrics ?? {};
@@ -103,7 +104,7 @@ export default function OverviewPage() {
     }
 
     fetchStats();
-  }, [currentWorkspace, currentBrand, days]);
+  }, [currentWorkspace, currentBrand, dateRange]);
 
   return (
     <DashboardShell>
@@ -136,10 +137,10 @@ export default function OverviewPage() {
           </div>
         )}
 
-        {/* 7 Core Requested Overview Metrics Grid (calculations.md lines 3 to 9) */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-3.5">
+        {/* 7 Core Requested Overview Metrics Grid */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {/* 1. Shopify: Revenue / Day */}
-          <div className="p-4 rounded-xl bg-white border border-ivory-300 shadow-sm space-y-2 hover:border-emerald-500 transition-colors">
+          <div className="p-5 rounded-xl bg-white border border-ivory-300 shadow-sm space-y-2.5 hover:border-emerald-500 hover:shadow-md transition-all duration-150">
             <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs text-charcoal-500 font-medium">
               <span className="flex min-w-0 items-center space-x-1.5">
                 <ShopifyLogo className="w-4 h-4 flex-shrink-0" />
@@ -150,18 +151,18 @@ export default function OverviewPage() {
               </span>
             </div>
             <div>
-              <div className="text-[11px] text-charcoal-500">Revenue / Day</div>
-              <div className="text-xl font-bold text-charcoal-900 tracking-tight mt-0.5">
-                {loading ? "..." : paise(metrics.shopify.revenue_per_day_minor)}
+              <div className="text-xs font-medium text-charcoal-500">Revenue / Day</div>
+              <div className="text-2xl font-bold text-charcoal-900 tracking-tight mt-1">
+                {loading ? <div className="h-7 w-24 bg-ivory-200 rounded animate-pulse" /> : paise(metrics.shopify.revenue_per_day_minor)}
               </div>
             </div>
-            <div className="text-[10px] text-charcoal-400 font-mono truncate" title="Net sales (after discounts and refunds, excluding tax and shipping) divided by the number of days">
-              Net sales ÷ days
+            <div className="text-[11px] text-charcoal-400 truncate" title="Net sales (after discounts and refunds, excluding tax and shipping) divided by the number of days">
+              Daily net average
             </div>
           </div>
 
           {/* 2. Meta Ads: Blended ROAS */}
-          <div className="p-4 rounded-xl bg-white border border-ivory-300 shadow-sm space-y-2 hover:border-purple-500 transition-colors">
+          <div className="p-5 rounded-xl bg-white border border-ivory-300 shadow-sm space-y-2.5 hover:border-purple-500 hover:shadow-md transition-all duration-150">
             <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs text-charcoal-500 font-medium">
               <span className="flex min-w-0 items-center space-x-1.5">
                 <MetaAdsLogo className="w-4 h-4 flex-shrink-0" />
@@ -172,18 +173,18 @@ export default function OverviewPage() {
               </span>
             </div>
             <div>
-              <div className="text-[11px] text-charcoal-500">Blended ROAS</div>
-              <div className="text-xl font-bold text-charcoal-900 tracking-tight mt-0.5">
-                {fmtX(metrics.meta_ads.roas)}
+              <div className="text-xs font-medium text-charcoal-500">Blended ROAS</div>
+              <div className="text-2xl font-bold text-charcoal-900 tracking-tight mt-1">
+                {loading ? <div className="h-7 w-16 bg-ivory-200 rounded animate-pulse" /> : fmtX(metrics.meta_ads.roas)}
               </div>
             </div>
-            <div className="text-[10px] text-charcoal-400 font-mono truncate" title="∑Attributed Revenue / ∑Meta Ad Spend">
-              ∑Revenue / ∑Spend
+            <div className="text-[11px] text-charcoal-400 truncate" title="Attributed Revenue divided by Meta Ad Spend">
+              Return on ad spend
             </div>
           </div>
 
           {/* 3. Meta Ads: Blended CAC */}
-          <div className="p-4 rounded-xl bg-white border border-ivory-300 shadow-sm space-y-2 hover:border-purple-500 transition-colors">
+          <div className="p-5 rounded-xl bg-white border border-ivory-300 shadow-sm space-y-2.5 hover:border-purple-500 hover:shadow-md transition-all duration-150">
             <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs text-charcoal-500 font-medium">
               <span className="flex min-w-0 items-center space-x-1.5">
                 <MetaAdsLogo className="w-4 h-4 flex-shrink-0" />
@@ -194,13 +195,13 @@ export default function OverviewPage() {
               </span>
             </div>
             <div>
-              <div className="text-[11px] text-charcoal-500">Blended CAC</div>
-              <div className="text-xl font-bold text-charcoal-900 tracking-tight mt-0.5">
-                {metrics.meta_ads.cac_minor == null ? "—" : paise(metrics.meta_ads.cac_minor)}
+              <div className="text-xs font-medium text-charcoal-500">Blended CAC</div>
+              <div className="text-2xl font-bold text-charcoal-900 tracking-tight mt-1">
+                {loading ? <div className="h-7 w-20 bg-ivory-200 rounded animate-pulse" /> : (metrics.meta_ads.cac_minor == null ? "—" : paise(metrics.meta_ads.cac_minor))}
               </div>
             </div>
-            <div className="text-[10px] text-charcoal-400 font-mono truncate" title="∑Ad Spend / ∑New Customers Acquired">
-              ∑Spend / ∑New Cust
+            <div className="text-[11px] text-charcoal-400 truncate" title="Ad Spend divided by New Customers Acquired">
+              Cost per new customer
             </div>
           </div>
 

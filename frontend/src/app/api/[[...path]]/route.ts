@@ -91,16 +91,16 @@ async function handleRequest(req: NextRequest, rawPathParts: string[], method: s
       const isWrite = method !== "GET";
       const writeNeedsAdmin = action === "integrations" || action.startsWith("logistics/ndr/");
       const tenant = await requireTenant(admin, session, wsSlug, brandId, isWrite && writeNeedsAdmin ? ADMIN_ROLES : undefined);
-      const days = clampDays(req.nextUrl.searchParams.get("days"));
+      const range = resolveDateRange(req);
 
       if (method === "GET") {
         switch (action) {
           case "shopify/stats":
-            return respond(await shopifyStats(admin, tenant, days));
+            return respond(await shopifyStats(admin, tenant, range));
           case "metrics":
-            return respond(await overviewMetrics(admin, tenant, days));
+            return respond(await overviewMetrics(admin, tenant, range));
           case "pnl":
-            return respond(await profitAndLoss(admin, tenant, days));
+            return respond(await profitAndLoss(admin, tenant, range));
           case "payments/stats":
           case "payments":
             return respond(await paymentStats(admin, tenant));
@@ -179,6 +179,42 @@ function sinceIso(days: number): string {
   return new Date(Date.now() - days * 86_400_000).toISOString();
 }
 
+/**
+ * `analytics_factadsdaily.fact_date` is a bare calendar date with no time zone of its own: it is Meta's
+ * `date_start`, reported in the ad account's local day (IST here — the same assumption `localToUtcIso` in
+ * the sync functions makes for courier timestamps). Slicing an instant's UTC ISO string to get "the date"
+ * is wrong for IST (UTC+5:30): local midnight is 18:30 UTC the day before, so the UTC slice of a since/until
+ * boundary lands on the wrong calendar date and silently shifts the ad-spend window by a day. Shift the
+ * instant into IST first, then take the date.
+ */
+function istDateString(iso: string): string {
+  return new Date(new Date(iso).getTime() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+type DateRange = { since: string; until: string; days: number };
+
+/**
+ * The window a metrics/pnl/shopify-stats request covers. `from`/`to` (ISO instants, inclusive) are the
+ * exact boundaries the date-range picker shows the user, and win when present — this is what makes picking
+ * an arbitrary past range (not just "last N days ending today") actually filter to that range. `days` alone
+ * is kept for backwards compatibility and falls back to "last N days ending now".
+ */
+function resolveDateRange(req: NextRequest): DateRange {
+  const q = req.nextUrl.searchParams;
+  const fromRaw = q.get("from");
+  const toRaw = q.get("to");
+  if (fromRaw && toRaw) {
+    const since = new Date(fromRaw);
+    const until = new Date(toRaw);
+    if (!Number.isNaN(since.getTime()) && !Number.isNaN(until.getTime()) && since.getTime() <= until.getTime()) {
+      const days = Math.max(1, Math.ceil((until.getTime() - since.getTime()) / 86_400_000));
+      return { since: since.toISOString(), until: until.toISOString(), days };
+    }
+  }
+  const days = clampDays(q.get("days"));
+  return { since: sinceIso(days), until: new Date().toISOString(), days };
+}
+
 /** PostgREST caps a response at max-rows (1000 by default); page through so totals are not silently truncated. */
 async function fetchAll<T>(build: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: any }>, cap = 50_000): Promise<T[]> {
   const out: T[] = [];
@@ -234,10 +270,12 @@ function revenueSummary(orders: any[]) {
 /** % change from `prev` to `cur`; null when there is no previous value to compare against. */
 const changePct = (cur: number, prev: number) => (prev > 0 ? round1(((cur - prev) / prev) * 100) : null);
 
-async function shopifyStats(admin: SupabaseClient, tenant: TenantContext, days: number) {
+async function shopifyStats(admin: SupabaseClient, tenant: TenantContext, range: DateRange) {
   const brandId = tenant.brand!.id;
-  const since = sinceIso(days);
-  // Two windows: the selected period and the one before it (for the "vs previous period" comparison).
+  const { since, until, days } = range;
+  // Previous period = the same-length window immediately before `since`, for the "vs previous period" comparison.
+  const windowMs = new Date(until).getTime() - new Date(since).getTime();
+  const prevSince = new Date(new Date(since).getTime() - windowMs).toISOString();
   const all = await fetchAll<any>((from, to) =>
     admin
       .from("commerce_order")
@@ -245,11 +283,12 @@ async function shopifyStats(admin: SupabaseClient, tenant: TenantContext, days: 
         "id, provider_id, order_number, currency, gross_amount, discount_amount, tax_amount, shipping_amount, net_sales, financial_status, fulfillment_status, cancelled_at, source_created_at, customer:commerce_customer(email, first_name, last_name)",
       )
       .eq("brand_id", brandId)
-      .gte("source_created_at", sinceIso(days * 2))
+      .gte("source_created_at", prevSince)
+      .lte("source_created_at", until)
       .order("source_created_at", { ascending: false })
       .range(from, to),
   );
-  const orders = all.filter((o) => o.source_created_at >= since);
+  const orders = all.filter((o) => o.source_created_at >= since && o.source_created_at <= until);
   const current = revenueSummary(orders);
   const previous = revenueSummary(all.filter((o) => o.source_created_at < since));
   const live = orders.filter((o) => !o.cancelled_at && o.financial_status !== "voided" && o.financial_status !== "refunded");
@@ -265,6 +304,8 @@ async function shopifyStats(admin: SupabaseClient, tenant: TenantContext, days: 
   return {
     brand: tenant.brand,
     days,
+    since,
+    until,
     metrics: current,
     previous: {
       net_sales_minor: previous.net_sales_minor,
@@ -303,10 +344,11 @@ async function shopifyStats(admin: SupabaseClient, tenant: TenantContext, days: 
   };
 }
 
-async function overviewMetrics(admin: SupabaseClient, tenant: TenantContext, days: number) {
+async function overviewMetrics(admin: SupabaseClient, tenant: TenantContext, range: DateRange) {
   const brandId = tenant.brand!.id;
-  const since = sinceIso(days);
-  const [orders, ads] = await Promise.all([
+  const { since, until } = range;
+  const [orders, ads, newCustomers] = await Promise.all([
+    // Unbounded by date: "orders to be shipped" is the live fulfillment queue, not a per-period metric.
     fetchAll<any>((from, to) =>
       admin
         .from("commerce_order")
@@ -316,18 +358,35 @@ async function overviewMetrics(admin: SupabaseClient, tenant: TenantContext, day
         .range(from, to),
     ),
     fetchAll<any>((from, to) =>
-      admin.from("analytics_factadsdaily").select("spend_minor").eq("brand_id", brandId).gte("fact_date", since.slice(0, 10)).range(from, to),
+      admin
+        .from("analytics_factadsdaily")
+        .select("spend_minor")
+        .eq("brand_id", brandId)
+        .gte("fact_date", istDateString(since))
+        .lte("fact_date", istDateString(until))
+        .range(from, to),
+    ),
+    fetchAll<any>((from, to) =>
+      admin
+        .from("commerce_customer")
+        .select("id")
+        .eq("brand_id", brandId)
+        .gte("source_created_at", since)
+        .lte("source_created_at", until)
+        .range(from, to),
     ),
   ]);
   const toShip = orders.filter((o) => o.fulfillment_status === "unfulfilled" && o.financial_status === "paid").length;
-  const windowNet = revenueSummary(orders.filter((o) => o.source_created_at && o.source_created_at >= since)).net_sales_minor;
+  const windowNet = revenueSummary(orders.filter((o) => o.source_created_at && o.source_created_at >= since && o.source_created_at <= until)).net_sales_minor;
   const spend = sum(ads, "spend_minor");
+  const acquired = newCustomers.length;
   const na = { value: null, available: false };
   return {
     metrics: {
       // Blended ROAS = net sales / Meta spend over the same window; unavailable until ad spend is synced.
       blended_roas: spend > 0 ? { value: Math.round((windowNet / spend) * 100) / 100, available: true } : na,
-      blended_cac: na,
+      // Blended CAC = Meta spend / new customers acquired over the same window; unavailable until both are synced.
+      blended_cac: spend > 0 && acquired > 0 ? { value: Math.round(spend / acquired), available: true } : na,
       delivery_success_pct: na,
       orders_to_be_shipped: { value: toShip, available: true },
       number_of_disputes: na, // no dispute source is synced
@@ -348,9 +407,9 @@ const PNL_ASSUMPTIONS = {
   freight_per_order_minor: 7500,
 } as const;
 
-async function profitAndLoss(admin: SupabaseClient, tenant: TenantContext, days: number) {
+async function profitAndLoss(admin: SupabaseClient, tenant: TenantContext, range: DateRange) {
   const brandId = tenant.brand!.id;
-  const since = sinceIso(days);
+  const { since, until, days } = range;
   const [orders, ads, meta] = await Promise.all([
     fetchAll<any>((from, to) =>
       admin
@@ -358,10 +417,17 @@ async function profitAndLoss(admin: SupabaseClient, tenant: TenantContext, days:
         .select("gross_amount, discount_amount, tax_amount, shipping_amount, net_sales, financial_status, cancelled_at, source_created_at")
         .eq("brand_id", brandId)
         .gte("source_created_at", since)
+        .lte("source_created_at", until)
         .range(from, to),
     ),
     fetchAll<any>((from, to) =>
-      admin.from("analytics_factadsdaily").select("spend_minor").eq("brand_id", brandId).gte("fact_date", since.slice(0, 10)).range(from, to),
+      admin
+        .from("analytics_factadsdaily")
+        .select("spend_minor")
+        .eq("brand_id", brandId)
+        .gte("fact_date", istDateString(since))
+        .lte("fact_date", istDateString(until))
+        .range(from, to),
     ),
     integrationStatus(admin, brandId, "meta_ads"),
   ]);
@@ -383,6 +449,8 @@ async function profitAndLoss(admin: SupabaseClient, tenant: TenantContext, days:
   return {
     brand: tenant.brand,
     days,
+    since,
+    until,
     revenue: rev,
     lines: {
       gross_sales_minor: rev.gross_sales_minor,
@@ -558,7 +626,7 @@ async function marketingStats(admin: SupabaseClient, tenant: TenantContext) {
       .order("fact_date", { ascending: true })
       .range(from, to),
   );
-  const cutoff = sinceIso(30).slice(0, 10);
+  const cutoff = istDateString(sinceIso(30));
   const last30 = rows.filter((r) => r.fact_date >= cutoff);
   return {
     connected: true,

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
-import { DateRangePicker, DateRangeValue, createPresetRange } from "@/components/ui/DateRangePicker";
+import { DateRangePicker, DateRangeValue, createPresetRange, rangeQueryParams } from "@/components/ui/DateRangePicker";
 import { DashboardShell } from "@/components/layout/DashboardShell";
 import { useAuth } from "@/context/AuthContext";
 import { apiFetch } from "@/lib/api";
@@ -66,7 +66,7 @@ export default function PnLPage() {
       try {
         setLoading(true);
         setError(null);
-        const res = await apiFetch<PnLResponse>(`/api/w/${currentWorkspace.slug}/b/${currentBrand.id}/pnl/?days=${days}`);
+        const res = await apiFetch<PnLResponse>(`/api/w/${currentWorkspace.slug}/b/${currentBrand.id}/pnl/?${rangeQueryParams(dateRange)}`);
         if (!cancelled) setData(res);
       } catch (err: any) {
         if (!cancelled) {
@@ -81,7 +81,7 @@ export default function PnLPage() {
     return () => {
       cancelled = true;
     };
-  }, [currentWorkspace, currentBrand, days]);
+  }, [currentWorkspace, currentBrand, dateRange]);
 
   const l = data?.lines;
   const p = data?.pct_of_net;

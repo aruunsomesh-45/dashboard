@@ -50,6 +50,14 @@ Deno.test({ ...opts, name: "Dashboard metrics audit", fn: async () => {
     [M.workspace_id, M.brand_id]);
   await w.addIntegration(M, "meta_ads", { ad_account_id: "act_9", access_token: "EAAB_synthetic" }, "act_9");
 
+  // ── New customers (Shopify): 2 inside the 30-day window, 1 outside ──────────────────────────────────────
+  await w.db.query(
+    `INSERT INTO public.commerce_customer (workspace_id, brand_id, provider, provider_id, email, source_created_at) VALUES
+       ($1,$2,'shopify','cust_a','a@example.test',$3),
+       ($1,$2,'shopify','cust_b','b@example.test',$4),
+       ($1,$2,'shopify','cust_c','c@example.test',$5)`,
+    [M.workspace_id, M.brand_id, ago(2), ago(5), ago(45)]);
+
   // ── Shipments ─────────────────────────────────────────────────────────────────────────────────────────
   const ship = (id: string, status: string, ndr: number, shipped: number | null, delivered: number | null) =>
     w.db.query(
@@ -135,7 +143,7 @@ Deno.test({ ...opts, name: "Dashboard metrics audit", fn: async () => {
 
   check("Shopify + Meta", "Overview", "Blended ROAS", ov.metrics.blended_roas.value, 2.94); // 47000/16000
   check("Shopify", "Overview", "Orders to be shipped (paid + unfulfilled)", ov.metrics.orders_to_be_shipped.value, 1);
-  check("—", "Overview", "Blended CAC (not available)", ov.metrics.blended_cac.available, false);
+  check("Shopify + Meta", "Overview", "Blended CAC (16000 spend / 2 new customers)", ov.metrics.blended_cac.value, 8000);
   check("—", "Overview", "Delivery success % (not available)", ov.metrics.delivery_success_pct.available, false);
   check("—", "Overview", "Disputes (not available)", ov.metrics.number_of_disputes.available, false);
   check("—", "Overview", "Organic engagement (not available)", ov.metrics.organic_engagement.available, false);
@@ -168,6 +176,22 @@ Deno.test({ ...opts, name: "Dashboard metrics audit", fn: async () => {
   check("Delhivery", "Logistics", "RTO %", log.rto_rate_percentage, 33.3);
   check("Delhivery", "Logistics", "Avg delivery days", log.avg_delivery_days, 3.5);
   check("Delhivery", "Logistics", "Shipments listed", ships.length, 6);
+
+  // ── Custom date range (from/to), not ending "now": proves the window's UPPER bound is respected too, ─────
+  // not just a "last N days" lower bound. Window = (10.5, 2.5] days ago, i.e. it deliberately excludes the
+  // most recent ~2.5 days (order #O1, the day-1 ad spend row, and the customer acquired 2 days ago) that a
+  // plain `days=10` (ending at "now") would have pulled in.
+  const since = ago(10.5), until = ago(2.5);
+  const custom = await get(`shopify/stats/?from=${encodeURIComponent(since)}&to=${encodeURIComponent(until)}`);
+  const ovCustom = await get(`metrics/?from=${encodeURIComponent(since)}&to=${encodeURIComponent(until)}`);
+  // In range: #O2(d3) #O3(d4) #O4(d5,refunded) #O7(d8,partially_refunded); voided #O5 and cancelled #O6 drop out.
+  // valid = O2+O3+O4+O7; discounts 0+500+0+200=700; gross (20000+5000+8000+12000)+700=45700; refund 8000 -> net 37000
+  check("Shopify", "Custom range", "Net sales (excludes #O1 which is outside the window)", custom.metrics.net_sales_minor, 37000);
+  check("Shopify", "Custom range", "Order count (kept: #O2 #O3 #O7)", custom.metrics.order_count, 3);
+  // ads in range: only the day-10 row (6000); the day-1 row (10000) is outside the window's upper bound
+  check("Meta Ads", "Custom range", "Blended ROAS (37000/6000)", ovCustom.metrics.blended_roas.value, 6.17);
+  // new customers in range: only the one acquired 5 days ago; the one acquired 2 days ago is outside the window
+  check("Shopify + Meta", "Custom range", "Blended CAC (6000 spend / 1 new customer)", ovCustom.metrics.blended_cac.value, 6000);
 
   const same = (a: unknown, b: unknown) => (typeof a === "number" && typeof b === "number" ? Math.abs(a - b) < 1e-9 : a === b);
   const failed = rows.filter(([, , , a, e]) => !same(a, e));

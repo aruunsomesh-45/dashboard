@@ -70,6 +70,11 @@ function formatRangeLabel(start: Date, end: Date): string {
   return `${formatDateInput(start)} – ${formatDateInput(end)}`;
 }
 
+/** `from`/`to` query params (ISO instants) for the exact window the picker shows, for a metrics/pnl API call. */
+export function rangeQueryParams(value: DateRangeValue): string {
+  return `from=${encodeURIComponent(value.startDate.toISOString())}&to=${encodeURIComponent(value.endDate.toISOString())}`;
+}
+
 export function createPresetRange(presetKey: string): DateRangeValue {
   const now = new Date();
   const today = startOfDay(now);
